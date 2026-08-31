@@ -1,116 +1,76 @@
+[08:23, 31/08/2026] Temitope Olusanya: require('dotenv').config();
 const express = require('express');
-const crypto = require('crypto');
-const axios = require('axios');
-const pool = require('../db/pool');
-const { notifyAdmin } = require('../jobs/notify');
+const cors = require('cors');
+const path = require('path');
 
-const router = express.Router();
+const paymentsRoutes = require('./payments');
+const dashboardRoutes = require('./dashboard');
+const adminAuthRoutes = require('./adminAuth');
+const startReminderJob = require('./reminders');
 
-// 1. Parent app calls this to start a payment.
-// Generating the reference server-side prevents tampering from the browser.
-router.post('/initialize', async (req, res) => {
-  const { fee_id, email } = req.body;
-  if (!fee_id || !email) {
-    return res.status(400).json({ error: 'fee_id and email are required' });
-  }
+const app = express();
 
-  try {
-    const feeResult = await pool.query('SELECT * FROM fees WHERE id = $1', [fee_id]);
-    const fee = feeResult.rows[0];
-    if (!fee) return res.status(404).json({ error: 'Fee record not found' });
+app.use(cors());
 
-    const balance = Number(fee.amount_due) - Number(fee.amount_paid);
-    if (balance <= 0) return res.status(400).json({ error: 'Fee already paid in full' });
+// The Paystack webhook route needs the RAW request body to verify the
+// signature, so it must be mounted BEFORE express.json() and given raw().
+app.use('/api/payments/webhook/paystack', express.raw({ type: 'application/json' }));
 
-    const reference = `FEE-${fee_id}-${Date.now()}`;
+// Everything else can use normal JSON parsing.
+app.use(express.json());
 
-    // Record a pending payment row before redirecting to Paystack
-    await pool.query(
-      `INSERT INTO payments (fee_id, reference, amount, status) VALUES ($1, $2, $3, 'pending')`,
-      [fee_id, reference, balance]
-    );
+app.use('/api/payments', paymentsRoutes);
+app.use('/api/dashboard', dashboardRoutes);
+app.use('/api/admin', adminAuthRoutes);
 
-    // Ask Paystack to initialize the transaction
-    const paystackRes = await axios.post(
-      'https://api.paystack.co/transaction/initialize',
-      {
-        email,
-        amount: Math.round(balance * 100), // kobo
-        reference,
-        callback_url: req.body.callback_url, // where Paystack redirects after payment
-      },
-      {
-        headers: { Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY}` },
-      }
-    );
+// Serve the parent and admin pages (now at the repo root)
+app.get('/', (req, res) => res.sendFile(path.join(__dirname, 'index.html')));
+app.get('/admin.html', (req, res) => res.sendFile(path.join(__dirname, 'admin.html')));
 
-    res.json({
-      authorization_url: paystackRes.data.data.authorization_url,
-      reference,
-    });
-  } catch (err) {
-    console.error(err.response?.data || err.message);
-    res.status(500).json({ error: 'Failed to initialize payment' });
-  }
+app.get('/health', (req, res) => res.json({ status: 'ok' }));
+
+// Start the daily reminder cron job
+startReminderJob();
+
+const PORT = process.env.PORT || 3000;
+app.listen(PORT, () => {
+  console.log(School fee app running on http://localhost:${PORT});
 });
+[08:36, 31/08/2026] Temitope Olusanya: require('dotenv').config();
+const express = require('express');
+const cors = require('cors');
+const path = require('path');
 
-// 2. Frontend polls this after redirect/popup to check if the webhook has landed yet.
-router.get('/status/:reference', async (req, res) => {
-  try {
-    const result = await pool.query('SELECT status FROM payments WHERE reference = $1', [
-      req.params.reference,
-    ]);
-    if (!result.rows[0]) return res.status(404).json({ error: 'Payment not found' });
-    res.json({ status: result.rows[0].status });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Failed to check status' });
-  }
+const paymentsRoutes = require('./payments');
+const dashboardRoutes = require('./dashboard');
+const adminAuthRoutes = require('./adminAuth');
+const startReminderJob = require('./reminders');
+
+const app = express();
+
+app.use(cors());
+
+// The Paystack webhook route needs the RAW request body to verify the
+// signature, so it must be mounted BEFORE express.json() and given raw().
+app.use('/api/payments/webhook/paystack', express.raw({ type: 'application/json' }));
+
+// Everything else can use normal JSON parsing.
+app.use(express.json());
+
+app.use('/api/payments', paymentsRoutes);
+app.use('/api/dashboard', dashboardRoutes);
+app.use('/api/admin', adminAuthRoutes);
+
+// Serve the parent and admin pages (now at the repo root)
+app.get('/', (req, res) => res.sendFile(path.join(__dirname, 'index.html')));
+app.get('/admin.html', (req, res) => res.sendFile(path.join(__dirname, 'admin.html')));
+
+app.get('/health', (req, res) => res.json({ status: 'ok' }));
+
+// Start the daily reminder cron job
+startReminderJob();
+
+const PORT = process.env.PORT || 3000;
+app.listen(PORT, () => {
+  console.log(School fee app running on http://localhost:${PORT});
 });
-
-// 3. Paystack calls this automatically the instant a payment succeeds.
-// IMPORTANT: this route needs the raw request body for signature verification,
-// so it's mounted with express.raw() in server.js — NOT express.json().
-router.post('/webhook/paystack', async (req, res) => {
-  const hash = crypto
-    .createHmac('sha512', process.env.PAYSTACK_SECRET_KEY)
-    .update(req.body) // raw buffer
-    .digest('hex');
-
-  if (hash !== req.headers['x-paystack-signature']) {
-    return res.status(401).send('Invalid signature');
-  }
-
-  const event = JSON.parse(req.body.toString());
-
-  if (event.event === 'charge.success') {
-    const { reference, amount, customer } = event.data;
-
-    try {
-      await pool.query(
-        `UPDATE payments SET status = 'success', paid_at = NOW() WHERE reference = $1`,
-        [reference]
-      );
-
-      await pool.query(
-        `
-        UPDATE fees SET
-          amount_paid = amount_paid + $1,
-          status = CASE WHEN amount_paid + $1 >= amount_due THEN 'paid' ELSE 'partial' END
-        WHERE id = (SELECT fee_id FROM payments WHERE reference = $2)
-        `,
-        [amount / 100, reference]
-      );
-
-      await notifyAdmin(`Payment received: ₦${amount / 100} from ${customer.email} (ref: ${reference})`);
-    } catch (err) {
-      console.error('Webhook processing failed:', err.message);
-      // Still return 200 so Paystack doesn't endlessly retry a broken payload;
-      // log this for manual reconciliation instead.
-    }
-  }
-
-  res.sendStatus(200); // Paystack expects a fast 200
-});
-
-module.exports = router;
