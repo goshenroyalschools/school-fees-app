@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>School Fees</title>
+<script src="https://js.paystack.co/v1/inline.js"></script>
+<style>
+  body { font-family: Arial, sans-serif; max-width: 480px; margin: 40px auto; padding: 0 16px; }
+  .card { border: 1px solid #ddd; border-radius: 8px; padding: 20px; margin-bottom: 16px; }
+  button { background: #0a7d3d; color: white; border: none; padding: 12px 20px; border-radius: 6px; cursor: pointer; font-size: 15px; }
+  button:disabled { background: #999; }
+  #status { margin-top: 12px; font-weight: bold; }
+</style>
+</head>
+<body>
+
+<h2>School Fee Payment</h2>
+
+<div class="card">
+  <p><strong>Student:</strong> <span id="studentName">Loading...</span></p>
+  <p><strong>Balance Due:</strong> ₦<span id="balance">--</span></p>
+  <button id="payBtn" onclick="payFees()">Pay Now</button>
+  <div id="status"></div>
+</div>
+
+<script>
+// In a real app, fee_id and parent email come from a logged-in parent session.
+// Hardcoded here for demo purposes.
+const feeId = 1;
+const parentEmail = 'parent@example.com';
+
+async function initiatePayment() {
+  const res = await fetch('/api/payments/initialize', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      fee_id: feeId,
+      email: parentEmail,
+      callback_url: window.location.href,
+    }),
+  });
+  return res.json();
+}
+
+async function payFees() {
+  document.getElementById('payBtn').disabled = true;
+  document.getElementById('status').innerText = 'Starting payment...';
+
+  const { authorization_url, reference } = await initiatePayment();
+
+  if (!authorization_url) {
+    document.getElementById('status').innerText = 'Could not start payment. Try again.';
+    document.getElementById('payBtn').disabled = false;
+    return;
+  }
+
+  // Redirect to Paystack's hosted checkout page
+  window.location.href = authorization_url;
+}
+
+async function pollPaymentStatus(reference) {
+  const interval = setInterval(async () => {
+    const res = await fetch(`/api/payments/status/${reference}`);
+    const data = await res.json();
+    if (data.status === 'success') {
+      clearInterval(interval);
+      document.getElementById('status').innerText = 'Payment confirmed!';
+    }
+  }, 2000);
+}
+
+// If redirected back from Paystack with a reference in the URL, poll for confirmation
+const params = new URLSearchParams(window.location.search);
+const ref = params.get('reference') || params.get('trxref');
+if (ref) {
+  document.getElementById('status').innerText = 'Confirming payment...';
+  pollPaymentStatus(ref);
+}
+</script>
+
+</body>
+</html>

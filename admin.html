@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Admin Dashboard</title>
+<style>
+  body { font-family: Arial, sans-serif; max-width: 800px; margin: 40px auto; padding: 0 16px; }
+  table { width: 100%; border-collapse: collapse; margin-top: 20px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; font-size: 14px; }
+  th { background: #f4f4f4; }
+  input { padding: 8px; margin: 4px 0; width: 100%; box-sizing: border-box; }
+  button { background: #0a7d3d; color: white; border: none; padding: 10px 16px; border-radius: 6px; cursor: pointer; margin-top: 8px; }
+  #loginBox { max-width: 300px; }
+</style>
+</head>
+<body>
+
+<h2>Admin Dashboard</h2>
+
+<div id="loginBox">
+  <input type="email" id="email" placeholder="Admin email">
+  <input type="password" id="password" placeholder="Password">
+  <button onclick="login()">Log In</button>
+  <p id="loginError" style="color:red;"></p>
+</div>
+
+<div id="dashboardBox" style="display:none;">
+  <button onclick="logout()">Log Out</button>
+  <table>
+    <thead>
+      <tr><th>Student</th><th>Class</th><th>Term</th><th>Due</th><th>Paid</th><th>Status</th></tr>
+    </thead>
+    <tbody id="rows"></tbody>
+  </table>
+</div>
+
+<script>
+async function login() {
+  const email = document.getElementById('email').value;
+  const password = document.getElementById('password').value;
+
+  const res = await fetch('/api/admin/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password }),
+  });
+
+  const data = await res.json();
+  if (!res.ok) {
+    document.getElementById('loginError').innerText = data.error || 'Login failed';
+    return;
+  }
+
+  localStorage.setItem('adminToken', data.token);
+  showDashboard();
+}
+
+function logout() {
+  localStorage.removeItem('adminToken');
+  document.getElementById('dashboardBox').style.display = 'none';
+  document.getElementById('loginBox').style.display = 'block';
+}
+
+async function showDashboard() {
+  const token = localStorage.getItem('adminToken');
+  if (!token) return;
+
+  const res = await fetch('/api/dashboard', {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+
+  if (!res.ok) {
+    logout();
+    return;
+  }
+
+  const rows = await res.json();
+  const tbody = document.getElementById('rows');
+  tbody.innerHTML = '';
+
+  rows.forEach((r) => {
+    const color = r.status === 'paid' ? 'green' : r.status === 'partial' ? 'orange' : 'red';
+    tbody.innerHTML += `<tr>
+      <td>${r.student}</td><td>${r.class || ''}</td><td>${r.term}</td>
+      <td>₦${r.amount_due}</td><td>₦${r.amount_paid}</td>
+      <td style="color:${color}">${r.status}</td>
+    </tr>`;
+  });
+
+  document.getElementById('loginBox').style.display = 'none';
+  document.getElementById('dashboardBox').style.display = 'block';
+}
+
+// Auto-login if a token is already stored
+if (localStorage.getItem('adminToken')) showDashboard();
+</script>
+
+</body>
+</html>
