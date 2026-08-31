@@ -1,10 +1,9 @@
 const express = require('express');
-const pool = require('../db/pool');
-const requireAuth = require('../middleware/requireAuth');
+const pool = require('./pool');
+const requireAuth = require('./requireAuth');
 
 const router = express.Router();
 
-// Protected: only logged-in admins can view this
 router.get('/', requireAuth, async (req, res) => {
   try {
     const result = await pool.query(`
