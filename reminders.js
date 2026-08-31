@@ -1,8 +1,7 @@
 const cron = require('node-cron');
-const pool = require('../db/pool');
+const pool = require('./pool');
 const { sendReminder } = require('./notify');
 
-// Runs every day at 8am server time. Adjust the schedule as needed.
 function startReminderJob() {
   cron.schedule('0 8 * * *', async () => {
     console.log('Running daily fee reminder job...');
@@ -25,7 +24,7 @@ function startReminderJob() {
           dueDate: row.due_date,
         });
       }
-      console.log(`Reminder job complete. ${result.rows.length} reminder(s) sent.`);
+      console.log(Reminder job complete. ${result.rows.length} reminder(s) sent.);
     } catch (err) {
       console.error('Reminder job failed:', err.message);
     }
